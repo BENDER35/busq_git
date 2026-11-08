@@ -1,39 +1,38 @@
 # ghrepos.py
 
-Script de línea de comandos para **buscar, inspeccionar y descargar repositorios de GitHub** desde la terminal. Escrito en Python 3 con la librería estándar: no requiere `pip install`, ni `requests`, ni ningún otro requisito más allá de Python 3.9+ (y `git` solo si se usa `--mode clone`).
+Command-line script to **search, inspect and download GitHub repositories** from the terminal. Written in Python 3 with the standard library: no `pip install`, `requests`, or any other requirements beyond Python 3.9+ (and `git` only if using `--mode clone`).
 
 ---
 
-## Características
+## Features
 
-- Búsqueda en el buscador de GitHub con calificadores (`language:`, `stars:`, `created:`, `pushed:`, `archived:`).
-- Resultados en tabla legible o en JSON parseable con `jq`.
-- Descarga de uno o varios repos en un solo comando.
-- Cuatro métodos de descarga: `tarball` (por defecto, sin dependencias), `zip`,
-  `clone` (hist completo o superficial) y `release` (los binarios publicados por
-  los desarrolladores en las releases del repo).
-- **Flujo interactivo tras buscar**: pregunta primero
-  `¿Quieres descargar el código de los N repositorios encontrados?` y después
-  `¿Quieres descargar todas las releases de esos N repositorios?`.
-- Descarga del código de **todos** los resultados (`--download-all`) y de
-  **todas las releases** de cada repo (`--all-releases`), no solo la última.
-- Selección de rama, profundidad de clonado y de la release (tag) a descargar.
-- Idempotencia: los repos y las releases ya descargados se omiten, no se re-descargan.
-- Autenticación opcional con token para subir los límites de peticiones.
-- Sin dependencias externas.
+- GitHub search with qualifiers (`language:`, `stars:`, `created:`, `pushed:`, `archived:`).
+- Results in readable table or JSON parseable with `jq`.
+- Download one or more repos in a single command.
+- Four download methods: `tarball` (default, no dependencies), `zip`,
+  `clone` (full history or shallow) and `release` (binaries published by
+  developers in the repo's releases).
+- **Interactive flow after searching**: first asks
+  `Do you want to download the code of the N found repositories?` and then
+  `Do you want to download all releases of those N repositories?`.
+- Download of **all** results (`--download-all`) and of **all releases** of each repo (`--all-releases`), not just the latest.
+- Branch selection, clone depth and release (tag) to download.
+- Idempotency: already downloaded repos and releases are skipped, not re-downloaded.
+- Optional authentication with token to increase rate limits.
+- No external dependencies.
 
 ---
 
-## Requisitos
+## Requirements
 
-| Requisito | Versión | Cuándo hace falta |
+| Requirement | Version | When needed |
 |---|---|---|
-| Python | 3.9 o superior | siempre |
-| `git` | cualquier versión | solo con `--mode clone` |
-| Conexión a `api.github.com` | HTTPS | siempre |
-| Token de GitHub | opcional | para superar los límites de peticiones |
+| Python | 3.9 or higher | always |
+| `git` | any version | only with `--mode clone` |
+| Connection to `api.github.com` | HTTPS | always |
+| GitHub Token | optional | to exceed rate limits |
 
-Comprobación rápida:
+Quick check:
 
 ```bash
 python3 --version
@@ -42,31 +41,31 @@ git --version
 
 ---
 
-## Instalación
+## Installation
 
 ```bash
-git clone <este-repositorio>
+git clone <this-repository>
 cd sc_busq_git
 chmod +x ghrepos.py
 ./ghrepos.py --help
 ```
 
-También se puede invocar como `python3 ghrepos.py ...`.
+Also invocable as `python3 ghrepos.py ...`.
 
 ---
 
-## Uso
+## Usage
 
-El script tiene tres subcomandos: `search`, `download` y `show`.
+The script has three subcommands: `search`, `download` and `show`.
 
-### 1. `search` — buscar y listar
+### 1. `search` — search and list
 
 ```bash
 ./ghrepos.py search "web scraping" -l python --min-stars 1000 --limit 10
 ```
 
 ```
-  #  REPOSITORIO                                     STARS    TAMAÑO  ACTUALIZADO
+  #  REPOSITORY                                     STARS    SIZE  UPDATED
 ------------------------------------------------------------------------------------------
   1  D4Vinci/Scrapling                               86163   11.3 MB  2026-10-07
       An adaptive Web Scraping framework that handles everything from a single request...
@@ -74,96 +73,85 @@ El script tiene tres subcomandos: `search`, `download` y `show`.
       Scrapy, a fast high-level web crawling / scraping framework for Python.
 ```
 
-Buscar y **descargar directamente los 3 primeros resultados**:
+Search and **directly download the 3 first results**:
 
 ```bash
-./ghrepos.py search "buscador peliculas" -l python --download 3 --dest ./repos
+./ghrepos.py search "movie searcher" -l python --download 3 --dest ./repos
 ```
 
-Salida JSON (el progreso va a `stderr`, así que el pipe queda limpio):
+JSON output (progress goes to `stderr`, so the pipe stays clean):
 
 ```bash
-./ghrepos.py search "framework ia" -l rust --limit 5 --json | jq -r '.[].full_name'
+./ghrepos.py search "ai framework" -l rust --limit 5 --json | jq -r '.[].full_name'
 ```
 
-#### Flujo interactivo: bajar el código y luego todas las releases
+#### Interactive flow: download code and then all releases
 
-Cuando `search` se ejecuta desde una terminal (stdin interactivo), no se pide
-`--json` y no se usa `--no-prompt`, después de mostrar la tabla pregunta:
+When `search` runs from a terminal (interactive stdin), `--json` is not requested and `--no-prompt` is not used, after showing the table it asks:
 
 ```text
-¿Quieres descargar el código de los 5 repositorios encontrados? [s/N]
-¿Quieres descargar todas las releases de esos 5 repositorios? [s/N]
+Do you want to download the code of the 5 found repositories? [s/N]
+Do you want to download all releases of those 5 repositories? [s/N]
 ```
 
-- La primera pregunta descarga el **código fuente** de todos los resultados con
-  el `--mode` elegido (`tarball` por defecto). Si se había puesto
-  `--mode release`, para el código se usa `tarball` automáticamente. **Si se usa
-  `--download-all`, el código se descarga automáticamente sin preguntar primero.**
-- La segunda descarga **todas las releases publicadas** (sin drafts) de cada
-  repo, cada una en su carpeta `DEST/propietario/nombre/TAG/`.
-- Los repos y releases que ya existan se omiten, así que se puede repetir sin
-  miedo a duplicar descargas.
+- The first question downloads the **source code** of all results with the chosen `--mode` (`tarball` by default). If `--mode release` was set, code is downloaded as `tarball` automatically. **If `--download-all` is used, code is downloaded automatically without asking first.**
+- The second downloads **all published releases** (no drafts) of each repo, each in its `DEST/owner/repo/TAG/` folder.
+- Repos and releases that already exist are skipped, so you can repeat without fear of duplicating downloads.
 
-Para lanzar el mismo flujo sin preguntas (por ejemplo en un script o en CI):
+To run the same flow without questions (e.g. in a script or CI):
 
 ```bash
-# Código de todos los resultados + todas sus releases
-./ghrepos.py search "buscador peliculas" -l python --limit 5 \
+# Code of all results + all their releases
+./ghrepos.py search "movie searcher" -l python --limit 5 \
     --download-all --all-releases
 
-# Solo todas las releases de los resultados
+# Only all releases of the results
 ./ghrepos.py search "jq" -l c --limit 3 --all-releases
 
-# Todas las releases, pero solo los assets de Linux
+# All releases, but only Linux assets
 ./ghrepos.py search "jq" -l c --limit 3 --all-releases --asset '*linux*'
 
-# Desactivar las preguntas y no descargar nada
+# Disable questions and don't download anything
 ./ghrepos.py search "rust cli" -l rust --no-prompt
 ```
 
-### 2. `download` — descargar por nombre o URL
+### 2. `download` — download by name or URL
 
 ```bash
-# Nombre simple
+# Simple name
 ./ghrepos.py download octocat/Hello-World
 
-# Varias URLs a la vez, modo zip
+# Multiple URLs at once, zip mode
 ./ghrepos.py download https://github.com/octocat/Hello-World \
                       https://github.com/octocat/Spoon-Knife --mode zip
 
-# Clone superficial de una rama concreta
+# Shallow clone of a specific branch
 ./ghrepos.py download octocat/Hello-World --mode clone --branch master --depth 1
 
-# Historial completo
+# Full history
 ./ghrepos.py download octocat/Hello-World --mode clone --depth 0
 
-# Binarios de la última release (los archivos ya compilados que suben los devs)
+# Binaries from the latest release (compiled binaries uploaded by devs)
 ./ghrepos.py download jqlang/jq --mode release
 
-# Releases concretas y solo el binario de Linux
+# Specific releases and only the Linux binary
 ./ghrepos.py download jqlang/jq --mode release --tag jq-1.7.1 --asset "*linux-amd64*"
 ```
 
-Con `--mode release` se baja el **último release publicado** (sin drafts ni
-prereleases); con `--tag` se elige uno concreto. Los archivos se guardan en
-`DEST/propietario/nombre/TAG/`, de modo que conviven varias releases del mismo
-repo sin pisarse.
+With `--mode release` the **latest published release** (no drafts or prereleases) is downloaded; with `--tag` a specific one is chosen. Files are saved in `DEST/owner/repo/TAG/`, so multiple releases of the same repo can coexist without overwriting.
 
-Para bajar **todas las releases** de golpe usa `--all-releases` en `search`:
+To download **all releases** at once use `--all-releases` in `search`:
 
 ```bash
 ./ghrepos.py search "jq" -l c --limit 3 --all-releases
 ```
 
-`--all-releases` recorre todas las páginas de releases (100 por página), omite
-los drafts, incluye las prereleases y se salta sin abortar los repos que no
-tienen releases o las releases sin assets.
+`--all-releases` traverses all release pages (100 per page), skips drafts, includes prereleases and skips repos without releases or releases without assets.
 
-Formatos aceptados: `owner/repo`, `https://github.com/owner/repo`, `.../owner/repo.git`,
+Accepted formats: `owner/repo`, `https://github.com/owner/repo`, `.../owner/repo.git`,
 `.../owner/repo/tree/main`, `git@github.com:owner/repo.git`.
 
-### 3. `show` — detalle de un repositorio
+### 3. `show` — repository detail
 
 ```bash
 ./ghrepos.py show octocat/Hello-World
@@ -172,78 +160,74 @@ Formatos aceptados: `owner/repo`, `https://github.com/owner/repo`, `.../owner/re
 
 ---
 
-## Opciones
+## Options
 
-### Comunes de búsqueda (`search`)
+### Common search options (`search`)
 
-| Opción | Descripción | Por defecto |
+| Option | Description | Default |
 |---|---|---|
-| `QUERY` | texto libre de búsqueda (opcional si hay filtros) | — |
-| `--limit N` | máximo de resultados (1–100) | `10` |
+| `QUERY` | free text search (optional if there are filters) | — |
+| `--limit N` | maximum results (1–100) | `10` |
 | `--sort` | `stars`, `forks`, `help-wanted-issues`, `updated` | `stars` |
-| `--order` | `asc` o `desc` | `desc` |
-| `-l, --language LANG` | filtrar por lenguaje | — |
-| `--min-stars N` | estrellas mínimas | — |
-| `--created FECHA` | creados desde (`YYYY-MM-DD`) | — |
-| `--pushed FECHA` | con actividad desde (`YYYY-MM-DD`) | — |
-| `--archived` | `exclude`, `only` o `any` | `exclude` |
-| `--json` | salida JSON en lugar de tabla | activo |
-| `--download N` | descargar los primeros N resultados | desactivado |
-| `--download-all` | descargar el código de **todos** los resultados | desactivado |
-| `--all-releases` | descargar **todas** las releases de todos los resultados | desactivado |
-| `--no-prompt` | no hacer preguntas interactivas tras la búsqueda | desactivado |
+| `--order` | `asc` or `desc` | `desc` |
+| `-l, --language LANG` | filter by language | — |
+| `--min-stars N` | minimum stars | — |
+| `--created FECHA` | created since (`YYYY-MM-DD`) | — |
+| `--pushed FECHA` | with activity since (`YYYY-MM-DD`) | — |
+| `--archived` | `exclude`, `only` or `any` | `exclude` |
+| `--json` | output JSON instead of table | active |
+| `--download N` | download the first N results | disabled |
+| `--download-all` | download code of **all** results | disabled |
+| `--all-releases` | download **all** releases of all results | disabled |
+| `--no-prompt` | don't ask interactive questions after search | disabled |
 
-### De descarga (compartidas por `search` y `download`)
+### Download (shared by `search` and `download`)
 
-| Opción | Descripción | Por defecto |
+| Option | Description | Default |
 |---|---|---|
-| `--dest DIR` | carpeta destino | `./repos` |
-| `--mode` | `tarball`, `zip`, `clone` o `release` | `tarball` |
-| `-b, --branch RAMA` | rama a descargar | rama principal |
-| `--depth N` | profundidad del clone (`0` = completo) | `1` |
-| `--tag TAG` | release a descargar (solo `--mode release`) | última release |
-| `--asset PATRÓN` | solo los assets que encajen con el glob, ej. `'*linux*'` (`--mode release` o `--all-releases`) | todos |
+| `--dest DIR` | destination folder | `./repos` |
+| `--mode` | `tarball`, `zip`, `clone` or `release` | `tarball` |
+| `-b, --branch RAMA` | branch to download | main branch |
+| `--depth N` | clone depth (`0` = full) | `1` |
+| `--tag TAG` | release to download (only `--mode release`) | last release |
+| `--asset PATTERN` | only release assets matching the glob, e.g. `'*linux*'` (`--mode release` or `--all-releases`) | all |
 
-Los repos se guardan en `DEST/propietario/nombre`, por ejemplo
-`./repos/scrapy/scrapy`. En `--mode release` y en `--all-releases` la ruta añade
-el tag: `./repos/jqlang/jq/jq-1.7.1/jq-linux-amd64`.
+Repos are stored in `DEST/owner/repo`, e.g. `./repos/scrapy/scrapy`. In `--mode release` and `--all-releases` the path adds the tag: `./repos/jqlang/jq/jq-1.7.1/jq-linux-amd64`.
 
 ---
 
-## Autenticación y límites de peticiones
+## Authentication and rate limits
 
-Sin token, la API de GitHub permite **10 búsquedas por minuto** y **60 peticiones
-de datos por hora**. Con un token esos límites suben a 30/min y 5.000/h.
+Without a token, the GitHub API allows **10 searches per minute** and **60 data requests per hour**. With a token those limits increase to 30/min and 5,000/h.
 
 ```bash
-export GITHUB_TOKEN=ghp_...     # o GH_TOKEN
+export GITHUB_TOKEN=ghp_...     # or GH_TOKEN
 ./ghrepos.py search "compilers" -l rust --limit 20
 ```
 
-El token solo se lee de la variable de entorno: **nunca se escribe en disco ni en
-los logs**. Si se alcanza el límite, el script lo indica y sugiere exportarlo.
+The token is only read from the environment variable: **never written to disk or logs**. If the limit is reached, the script indicates it and suggests exporting it.
 
 ---
 
-## Ejemplos avanzados
+## Advanced examples
 
 ```bash
-# Top 5 repos de Rust muy estrellas y activos en el último año
+# Top 5 very starred and active Rust repos in the last year
 ./ghrepos.py search -l rust --min-stars 20000 --pushed 2025-10-01 \
     --sort stars --limit 5
 
-# Incluir también repos archivados
+# Include archived repos too
 ./ghrepos.py search "machine learning" -l python --archived any
 
-# Descarga masiva y luego listado de lo descargado
+# Massive download and then list what was downloaded
 ./ghrepos.py search "awesome" -l go --limit 5 --download 5 --dest ~/coding/awesomes
 find ~/coding/awesomes -maxdepth 2 -mindepth 2
 
-# Código + todas las releases de los 3 resultados más actualizados
+# Code + all releases of the 3 most recently updated
 ./ghrepos.py search "jq" -l c --sort updated --limit 3 \
     --download-all --all-releases --dest ~/backups/jq
 
-# Pipeline: descargar los 3 más actualizados como zip
+# Pipeline: download the 3 most updated as zip
 ./ghrepos.py search "cli" -l rust --sort updated --limit 3 --json \
   | jq -r '.[].full_name' \
   | xargs -I{} ./ghrepos.py download {} --mode zip --dest ./clis
@@ -251,56 +235,50 @@ find ~/coding/awesomes -maxdepth 2 -mindepth 2
 
 ---
 
-## Solución de problemas
+## Troubleshooting
 
-| Síntoma | Causa | Solución |
+| Symptom | Cause | Solution |
 |---|---|---|
-| `Error 403 ... rate limit` | límite de peticiones agotado | `export GITHUB_TOKEN=...` |
-| `Error 401 en la API` | token inválido o caducado | revisar `GITHUB_TOKEN` / `GH_TOKEN` |
-| `Error 404 ... tarball/r ...` | la rama no existe | comprobar con `show` el `default_branch` |
-| `no tiene releases publicadas` | el repo no tiene releases | usar otro modo de descarga |
-| `release sin assets ... se omite` | `--all-releases` encontró una release sin binarios o sin coincidencias con `--asset` | normal: sigue con las demás releases |
-| `La release ... no tiene ningún asset` | el tag no subió binarios o el glob no encaja | revisar `--tag` / `--asset` |
-| `git no está instalado` | falta `git` | instalarlo o usar `--mode tarball` |
-| `Omitido (ya existe)` | el repo ya está descargado | borrar la carpeta para forzar la descarga |
-| `No se pudo conectar con GitHub` | sin red / proxy / DNS | revisar conexión o variables `HTTPS_PROXY` |
+| `Error 403 ... rate limit` | rate limit exhausted | `export GITHUB_TOKEN=...` |
+| `Error 401 in the API` | invalid or expired token | check `GITHUB_TOKEN` / `GH_TOKEN` |
+| `Error 404 ... tarball/r ...` | the branch doesn't exist | check with `show` the `default_branch` |
+| `no releases published` | the repo has no releases | use another download mode |
+| `release without assets ... skipped` | `--all-releases` found a release without binaries or without `--asset` match | normal: continues with the rest |
+| `release without any asset` | the tag didn't upload binaries or the glob doesn't match | check `--tag` / `--asset` |
+| `git not installed` | `git` is missing | install it or use `--mode tarball` |
+| `Omitido (ya existe)` | the repo is already downloaded | delete the folder to force download |
+| `Could not connect with GitHub` | no network / proxy / DNS | check connection or `HTTPS_PROXY` vars |
 
-Códigos de salida: `0` cuando todo va bien, `1` ante cualquier error (la API, la
-red, la extracción o un `git clone` fallido).
+Exit codes: `0` when everything works well, `1` ante any error (the API, the network, the extraction or a `git clone` failure).
 
 ---
 
-## Integración con GitHub y GitHub Enterprise
+## Integration with GitHub and GitHub Enterprise
 
-El script incluye funcionalidades para crear repositorios y subir releases:
+The script includes functionalities to create repositories and upload releases:
 
-- **Crear repositorio en GitHub**: usa `--create-github-repo` después de descargar
-  el código. Requiere `GITHUB_TOKEN` con alcance `repo`. El nombre del repo se
-  deriva del repositorio buscado.
+- **Create a repository on GitHub**: uses `--create-github-repo` after downloading the code. Requires `GITHUB_TOKEN` with `repo` scope. The repo name is derived from the searched repo.
 
-- **Subir release a GitHub**: usa `upload_release_github` para subir assets a una
-  release existente. Para crear releases completas, se recomienda usar la API
-  de GitHub directamente.
+- **Upload release to GitHub**: uses `upload_release_github` to upload assets to an existing release. To create complete releases, it's recommended to use the GitHub API directly.
 
-- **Copiar a GitLab**: usa `copy_to_gitlab` para indicar la intención de mover
-  un repositorio a GitLab. Requiere `GITLAB_TOKEN` con permisos adecuados.
+- **Copy to GitLab**: uses `copy_to_gitlab` to indicate the intention to move a repo to GitLab. Requires `GITLAB_TOKEN` with appropriate permissions.
 
-Para usar estas funciones:
+To use these functions:
 
 ```bash
-# Después de buscar y descargar, crear repo en GitHub
-./ghrepos.py search "mi-proyecto" --download-all --all-releases \
-    --create-github-repo --repo-description "Mi proyecto descriptivo"
+# After searching and downloading, create repo on GitHub
+./ghrepos.py search "my-project" --download-all --all-releases \
+    --create-github-repo --repo-description "My descriptive project"
 
-# Copiar a GitLab (después de tener el código localmente)
+# Copy to GitLab (after having the code locally)
 ./ghrepos.py download mi/proyecto --mode tarball
-# Luego manual o usar la API de GitLab
+# Then manually or use the GitLab API
 ```
 
 ---
 
-## Documentación
+## Documentation
 
-La explicación detallada del funcionamiento interno (flujo completo, capa HTTP,
-construcción de consultas, descarga, extracción y seguridad) está en
+The detailed explanation of the internal working (full flow, HTTP layer,
+query construction, download, extraction and security) is in
 **[DOC_TECNICA.md](DOC_TECNICA.md)**.

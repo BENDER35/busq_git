@@ -1,227 +1,216 @@
-# Documentación técnica — `ghrepos.py`
+# Technical documentation — `ghrepos.py`
 
-Explicación detallada, función por función, del programa `ghrepos.py`: cómo se
-estructura, qué hace cada pieza, qué endpoints de GitHub consume y por qué está
-diseñado así. Las referencias a código usan el formato `archivo:línea`.
+Detailed, function-by-function explanation of the `ghrepos.py` program: how it is structured, what each piece does, what GitHub endpoints it consumes and why it is designed this way. Code references use the format `archivo:línea`.
 
 ---
 
-## 1. Visión general
+## 1. Overview
 
-`ghrepos.py` es un cliente de **la API REST de GitHub v3** (específicamente la
-*Search API* y el *Repository API*) que hace tres cosas:
+`ghrepos.py` is a **GitHub REST API v3 client** (specifically the *Search API* and *Repository API*) that does three things:
 
-1. **Buscar** repositorios (`search`) con los calificadores del buscador de GitHub.
-   Tras mostrar la tabla, si hay terminal interactiva ofrece **descargar el código
-   de todos los resultados** y después **todas las releases** de cada uno.
-2. **Descargar** repositorios (`download`) por nombre o por URL, en cuatro modos:
-   código fuente (`tarball`, `zip`, `clone`) o binarios publicados en las
-   releases (`release`). `--all-releases` baja todas las releases de cada repo.
-3. **Inspeccionar** un repositorio (`show`) mostrando sus metadatos.
+1. **Search** repositories (`search`) with GitHub Search qualifiers.
+   After showing the table, if there is an interactive terminal it offers **download the code of all results** and after **all releases** of each one.
+2. **Download** repositories (`download`) by name or URL, in four modes:
+   source code (`tarball`, `zip`, `clone`) or binaries published in the
+   releases (`release`). `--all-releases` downloads all releases of each repo.
+3. **Inspect** a repository (`show`) showing its metadata.
 
-Está pensado para ejecutarse en terminales y pipelines, por lo que:
-- **No tiene dependencias** fuera de la librería estándar de Python.
-- Separa el **datos** (stdout) del **progreso** (stderr) para poder usarse con `jq`, `xargs` y tuberías.
-- Lee el token de autenticación **solo de variables de entorno**, nunca de archivos.
-- Valida las rutas durante la extracción de archivos para evitar ataques de *path traversal*.
+It is designed to run in terminals and pipelines, so:
+- **No dependencies** outside the Python standard library.
+- Separates **data** (stdout) from **progress** (stderr) so it can be used with `jq`, `xargs` and pipelines.
+- Reads the authentication token **only from environment variables**, never from files.
+- Validates paths during file extraction to avoid *path traversal* attacks.
 
-### Flujo de alto nivel
+### High-level flow
 
 ```
  LÍNEA DE COMANDOS
         │  ./ghrepos.py search "scrapy" -l python --download 3
         ▼
- build_parser() ──► argparse (3 subcomandos, argumentos reutilizados)
+ build_parser() ──► argparse (3 subcommands, shared arguments)
         │
         ▼
      main()  ──► args.func(args)   (cmd_search / cmd_download / cmd_show)
         │
-        ├─── search  ──► build_query() ─► search_repos() ─► [tabla | JSON]
+        ├─── search  ──► build_query() ─► search_repos() ─► [table | JSON]
         │                                        │
-        │                                        └─► (TTY) ask_yes_no("¿código?")
+        │                                        └─► (TTY) ask_yes_no("Code?")
         │                                              └─► download_many() ─► download_repo()
-        │                                        └─► (TTY) ask_yes_no("¿releases?")
+        │                                        └─► (TTY) ask_yes_no("Releases?")
         │                                              └─► download_all_releases_many()
         │                                                    └─► list_releases() ─► download_all_releases()
         ├─── download ─► resolve_repo() ─► download_repo()  ──► ┌─ clone ──► subprocess git clone
         │                                                        ├─ tarball/zip ─► archive_repo() ─► _extract()
         │                                                        └─ release ─► fetch_release() ─► download_release() ─► fetch_asset()
-        └─── show ────► resolve_repo() ─► api_get("/repos/{full_name}") ─► [tabla | JSON]
+        └─── show ────► resolve_repo() ─► api_get("/repos/{full_name}") ─► [table | JSON]
                    ▲
-                   └──────────────── api_get() ── cliente HTTP + tratamiento de errores + rate limits
+                   └──────────────── api_get() ── HTTP client + error handling + rate limits
 ```
 
 ---
 
-## 2. Estructura del código
+## 2. Code structure
 
-| Rango | Función / bloque | Responsabilidad |
+| Range | Function / block | Responsibility |
 |---|---|---|
-| `:1–19` | cabecera e imports | solo stdlib; `tarfile`/`zipfile` para extracción, `fnmatch`/`re` para releases |
-| `:21–22` | constantes | `API`, cabecera `User-Agent` |
-| `:25–34` | `auth_headers` | construye las cabeceras HTTP y añade el token |
-| `:37–64` | `api_get` | cliente GET JSON + tratamiento de errores HTTP/red |
-| `:67–74` | `search_repos` | llama al endpoint `/search/repositories` |
-| `:77–83` | `fmt_size` | formatea el tamaño (KB → MB/GB) legible |
-| `:86–100` | `print_results` | pinta la tabla de resultados |
-| `:103–109` | `prompt_enabled` | decide si se puede preguntar (TTY, sin JSON ni `--no-prompt`) |
-| `:112–121` | `ask_yes_no` | pregunta por terminal con respuesta `s`/`n` |
-| `:124–151` | `cmd_search` | busca, muestra resultados y encadena prompts/descargas |
-| `:154–170` | `build_query` | convierte flags en calificadores de búsqueda |
-| `:173–185` | `resolve_repo` | normaliza nombres/URLs a `owner/repo` |
-| `:188–198` | `code_args` | copia de `args` que fuerza código (nunca `release`) |
-| `:201–204` | `download_many` | descarga los resultados y resume |
-| `:207–227` | `download_repo` | calcula ruta, idempotencia y despacha por modo |
-| `:230–242` | `clone_repo` | ejecuta `git clone` vía `subprocess` |
-| `:245–266` | `archive_repo` | descarga tarball/zipball y lo extrae |
-| `:269–273` | `resolve_branch` | averigua la rama por defecto |
-| `:276–280` | `_safe_target` | garantiza que la extracción no salga del destino |
-| `:283–285` | `_strip_root` | elimina la carpeta raíz `owner-hash/` de cada entrada |
-| `:288–309` | `_extract` | descomprime de forma segura zip/tar |
-| `:312–323` | `_StripAuthRedirect` / `_ASSET_OPENER` | descarta `Authorization` al cambiar de host |
-| `:326–340` | `fetch_release` | elige la release (la última o la del `--tag`) |
-| `:343–355` | `list_releases` | pagina y devuelve todas las releases publicadas |
-| `:358–360` | `safe_name` | convierte el tag en un nombre de carpeta seguro |
-| `:363–376` | `download_release` | filtra los assets y baja cada uno |
-| `:379–417` | `download_all_releases` | baja todas las releases de un repo, tolerando fallos |
-| `:420–428` | `download_all_releases_many` | repite lo anterior para todos los resultados |
-| `:431–450` | `fetch_asset` | descarga en streaming un asset a un temporal y lo renombra |
-| `:453–458` | `cmd_download` | resuelve cada argumento y descarga |
-| `:461–475` | `create_github_repo` | crea un nuevo repositorio en GitHub |
-| `:476–488` | `upload_release_github` | sube una release a GitHub (versión simplificada) |
-| `:489–501` | `copy_to_gitlab` | indica la intención de copiar un repositorio a GitLab |
-| `:481–488` | `cmd_show` | muestra/depura los metadatos de un repo |
-| `:484–541` | `build_parser` | define la CLI con `argparse` |
-| `:544–559` | `main` | punto de entrada; valida `--limit` y avisos de flags |
+| `:1–19` | header and imports | only stdlib; `tarfile`/`zipfile` for extraction, `fnmatch`/`re` for releases |
+| `:21–22` | constants | `API`, `User-Agent` header |
+| `:25–34` | `auth_headers` | builds HTTP headers and adds the token |
+| `:37–64` | `api_get` | JSON GET client + HTTP/network error handling |
+| `:67–74` | `search_repos` | calls `/search/repositories` endpoint |
+| `:77–83` | `fmt_size` | formats size (KB → MB/GB) legibly |
+| `:86–100` | `print_results` | prints the results table |
+| `:103–109` | `prompt_enabled` | decides if interactive prompts are allowed (TTY, no JSON nor `--no-prompt`) |
+| `:112–121` | `ask_yes_no` | asks via terminal with `s`/`n` answer |
+| `:124–151` | `cmd_search` | searches, shows results and chains prompts/downloads |
+| `:154–170` | `build_query` | converts CLI flags into search qualifiers |
+| `:173–185` | `resolve_repo` | normalizes names/URLs to `owner/repo` |
+| `:188–198` | `code_args` | copy of `args` that forces code (never `release`) |
+| `:201–204` | `download_many` | downloads the results and summarizes |
+| `:207–227` | `download_repo` | calculates destination, idempotency and dispatches by mode |
+| `:230–242` | `clone_repo` | executes `git clone` via `subprocess` |
+| `:245–266` | `archive_repo` | downloads tarball/zipball and extracts it |
+| `:269–273` | `resolve_branch` | finds the default branch |
+| `:276–280` | `_safe_target` | guarantees extraction doesn't leave the destination |
+| `:283–285` | `_strip_root` | removes the `owner-hash/` root folder from each entry |
+| `:288–309` | `_extract` | safe zip/tar extraction |
+| `:312–323` | `_StripAuthRedirect` / `_ASSET_OPENER` | drops `Authorization` when changing host |
+| `:326–340` | `fetch_release` | chooses the release (last or `--tag`) |
+| `:343–355` | `list_releases` | pages and returns all published releases |
+| `:358–360` | `safe_name` | converts tag into a safe folder name |
+| `:363–376` | `download_release` | filters assets and downloads each one |
+| `:379–417` | `download_all_releases` | downloads all releases of a repo, tolerating failures |
+| `:420–428` | `download_all_releases_many` | repeats the above for all results |
+| `:431–450` | `fetch_asset` | streams an asset to a temp file and renames it |
+| `:453–458` | `cmd_download` | resolves each argument and downloads |
+| `:461–475` | `create_github_repo` | creates a new repository on GitHub |
+| `:476–488` | `upload_release_github` | uploads a release to GitHub (simplified version) |
+| `:489–501` | `copy_to_gitlab` | indicates the intention to copy a repo to GitLab |
+| `:481–488` | `cmd_show` | shows/debugs a repo's metadata |
+| `:484–541` | `build_parser` | defines the CLI with `argparse` |
+| `:544–559` | `main` | entry point; validates `--limit` and flag warnings |
 
 ---
 
-## 3. Entrada y CLI (`build_parser`, `main`)
+## 3. Input and CLI (`build_parser`, `main`)
 
-`build_parser` (`:484–541`) usa `argparse` con dos técnicas de reutilización:
+`build_parser` (`:484–541`) uses `argparse` with two reuse techniques:
 
-1. **Subparsers** (`:489`): un parser raíz sin acción propia y tres hijas
-   (`search`, `download`, `show`) que son mutuamente excluyentes. Cada hijo
-   registra su manejador en `set_defaults(func=...)` (`:529`, `:534`, `:539`),
-   permitiendo que `main` ejecute simplemente `args.func(args)` (`:559`).
-2. **Parsers compartidos con `parents=`**: hay dos parsers auxiliares sin ayuda
-   propia, `common` (`:491–503`) y `dl` (`:505–516`), heredados por varias
-   subcomandos. Así `--mode`, `--dest`, `--branch`, `--depth`, `--tag` y
-   `--asset` están disponibles tanto en `search` como en `download` sin duplicar
-   su definición — si mañana cambiase un flag de descarga, solo se toca en un
-   sitio.
+1. **Subparsers** (`:489`): a root parser with no action of its own and three daughters
+   (`search`, `download`, `show`) that are mutually exclusive. Each child
+   registers its handler in `set_defaults(func=...)` (`:529`, `:534`, `:539`),
+   allowing `main` to simply run `args.func(args)` (`:559`).
+2. **Shared parsents with `parents=`**: there are two auxiliary parsers without own help
+   `common` (`:491–503`) and `dl` (`:505–516`), inherited by several subcommands.
+   Thus `--mode`, `--dest`, `--branch`, `--depth`, `--tag` and
+   `--asset` are available both in `search` and `download` without duplicating their definition — if tomorrow a download flag changes, only one place needs to be touched — `search` adds the interactive flow flags (`:520–529`):
 
-`search` añade además los flags del flujo interactivo (`:520–529`):
-
-| Flag | Efecto |
+| Flag | Effect |
 |---|---|
-| `--download N` | baja el código de los N primeros resultados |
-| `--download-all` | baja el código de **todos** los resultados |
-| `--all-releases` | baja **todas** las releases de cada resultado |
-| `--no-prompt` | desactiva las preguntas interactivas |
+| `--download N` | download code of the first N results |
+| `--download-all` | download code of **all** results |
+| `--all-releases` | download **all** releases of each result |
+| `--no-prompt` | disables interactive questions after search |
 
-`main` (`:544–559`) hace la única normalización global: acota `--limit` al rango
-legal de la Search API (1–100) con `max(1, min(limit, 100))` (`:548`), porque el
-servidor responde con error si se piden más de 100 por página. Además avisa de
-flags que no aplican al modo elegido (`--tag` fuera de `--mode release`, `--asset`
-fuera de `--mode release`/`--all-releases`, y `--branch` dentro de `release`,
+`main` (`:544–559`) performs the only global normalization: limits `--limit` to the
+Search API legal range (1–100) with `max(1, min(limit, 100))` (`:548`), because
+the server returns an error if more than 100 are requested per page. It also warns
+of flags that don't apply to the chosen mode (`--tag` outside `--mode release`, `--asset`
+outside `--mode release`/`--all-releases`, and `--branch` inside `release`,
 `:549–558`).
 
 ---
 
-## 4. Capa de cliente HTTP (`auth_headers`, `api_get`)
+## 4. HTTP client layer (`auth_headers`, `api_get`)
 
-### Cabeceras (`:25–34`)
+### Headers (`:25–34`)
 
-`auth_headers` construye la petición con:
+`auth_headers` builds the request with:
 
-- `User-Agent: ghrepos-script` — **obligatorio** en la API de GitHub; sin él
-  rechaza la petición con 403.
-- `Accept: application/vnd.github+json` — media type oficial de la v3.
-- `X-GitHub-Api-Version: 2022-11-28` — pin de la versión de la API.
-- `Authorization: Bearer <token>` — solo si existe `GITHUB_TOKEN` o `GH_TOKEN`
-  en el entorno (`:31–33`). El token es *sensible*: se lee al vuelo, no queda en
-  ningún log, y la cabecera solo existe en memoria durante la llamada.
+- `User-Agent: ghrepos-script` — **mandatory** in the GitHub API; without it
+  it rejects the request with 403.
+- `Accept: application/vnd.github+json` — official media type of v3.
+- `X-GitHub-Api-Version: 2022-11-28` — pin of the API version.
+- `Authorization: Bearer <token>` — only if `GITHUB_TOKEN` or `GH_TOKEN`
+  exists in the environment (`:31–33`). The token is *sensitive*: read on the fly,
+  never ends up in any log, and the header only exists in memory during the call.
 
-### Petición y errores (`:37–64`)
+### Request and errors (`:37–64`)
 
-`api_get(path, params, missing_ok)` es el cliente GET genérico. Concatena la
-ruta con los parámetros URL-encodados (`:38–40`), ejecuta la llamada con timeout
-de 30 s (`:43`) y devuelve el JSON parseado. Toda la gestión de errores converge
-aquí:
+`api_get(path, params, missing_ok)` is the generic GET client. Concatenates the
+path with URL-encoded parameters (`:38–40`), executes the call with a 30 s timeout
+(`:43`) and returns parsed JSON. All error handling converges here:
 
-| Excepción | Código | Acción |
+| Exception | Code | Action |
 |---|---|---|
-| `HTTPError`, 404 y `missing_ok=True` | `:46–47` | devuelve `None` (lo usa `fetch_release` para tags inexistentes) |
-| `HTTPError`, 403 y mensaje con "rate limit" | `:53–57` | imprime pista para exportar `GITHUB_TOKEN` |
-| `HTTPError`, 401 | `:58–59` | avisa de token inválido/sin permisos |
-| `HTTPError`, otros | `:60–61` | muestra código y mensaje de la API |
-| `URLError` | `:63–64` | sin red / DNS / proxy: mensaje con el motivo |
+| `HTTPError`, 404 and `missing_ok=True` | `:46–47` | returns `None` (used by `fetch_release` for non-existent tags) |
+| `HTTPError`, 403 and message with "rate limit" | `:53–57` | prints hint to export `GITHUB_TOKEN` |
+| `HTTPError`, 401 | `:58–59` | warns about invalid/scope-less token |
+| `HTTPError`, others | `:60–61` | shows code and API message |
+| `URLError` | `:63–64` | no network / DNS / proxy: message with the reason |
 
-Fíjate en que el mensaje de error se extrae del **cuerpo JSON** de la respuesta
-(`:48–52`), no del texto genérico del servidor, porque GitHub devuelve descripciones
-útiles (`"API rate limit exceeded..."`) en el campo `message`.
+Note that the error message is extracted from the **JSON body** of the response
+(`:48–52`), not from the server's generic text, because GitHub returns useful
+descriptions (`"API rate limit exceeded..."`) in the `message` field.
 
-El parámetro `missing_ok` existe para que un 404 sea un resultado esperado y no
-un error fatal: `fetch_release` lo usa para distinguir "ese tag no tiene
-release" de un fallo real de la API.
+The `missing_ok` parameter exists so that a 404 is an expected result and not a fatal error: `fetch_release` uses it to distinguish "that tag has no release" from a real API failure.
 
 ---
 
-## 5. Búsqueda (`build_query`, `search_repos`)
+## 5. Search (`build_query`, `search_repos`)
 
-### De flags a calificadores (`:154–170`)
+### From flags to qualifiers (`:154–170`)
 
-GitHub Search entiende *calificadores* (`qualifiers`). `build_query` traduce los
-flags de la CLI a una cadena de búsqueda:
+GitHub Search understands *qualifiers* (`qualifiers`). `build_query` translates the
+CLI flags into a search string:
 
-| Flag del script | Calificador generado |
+| Script flag | Generated qualifier |
 |---|---|
 | `-l python` | `language:python` |
 | `--min-stars 1000` | `stars:>=1000` |
 | `--created 2024-01-01` | `created:>=2024-01-01` |
 | `--pushed 2024-01-01` | `pushed:>=2024-01-01` |
-| `--archived exclude` | `archived:false` (por defecto) |
+| `--archived exclude` | `archived:false` (by default) |
 | `--archived only` | `archived:true` |
-| `--archived any` | *(no añade calificador; se omiten los archivados de la busqueda)* |
+| `--archived any` | *(doesn't add a qualifier; archived are omitted from the search)* |
 
-Los calificadores se unen con espacios y la consulta acaba siendo algo como
-`web scraping language:python stars:>=1000`. Si el usuario no da ni texto ni
-filtros, `build_query` aborta con un mensaje claro (`:168–169`) en lugar de
-disparar una búsqueda vacía.
+Qualifiers are joined with spaces and the query ends up being something like
+`web scraping language:python stars:>=1000`. If the user gives neither text nor
+filters, `build_query` aborts with a clear message (`:168–169`) instead of
+triggering an empty search.
 
-### El endpoint (`:67–74`)
+### The endpoint (`:67–74`)
 
-`search_repos` llama a `GET /search/repositories` con `q`, `sort`, `order` y
-`per_page` (acotado a `--limit`). Dos detalles sutiles:
+`search_repos` calls `GET /search/repositories` with `q`, `sort`, `order` and
+`per_page` (capped at `--limit`). Two subtle details:
 
-- **La paginación es falsa**: pide `page=1` y trunca con `items[:limit]`
-  (`:73–74`). Para listas de hasta 100 resultados (el máximo de `--limit`) con
-  una sola página es suficiente y evita consumo extra del *rate limit*.
-- La Search API no permite pedir más de **100** resultados por página, por eso
+- **Pagination is fake**: requests `page=1` and truncates with `items[:limit]`
+  (`:73–74`). For lists up to 100 results (the max `--limit`) one page is enough
+  and avoids extra *rate limit* consumption.
+- The Search API doesn't allow more than **100** results per page, hence
   `per_page = min(limit, 100)` (`:68`).
 
-### Formateo y presentación
+### Formatting and presentation
 
-- `fmt_size` (`:77–83`): la API da el tamaño en **kilobytes**; la función lo pasa
-  a B/KB/MB/GB iterando unidades, con un decimal para tamaños grandes. También
-  se usa para el peso de cada asset en `download_release`.
-- `print_results` (`:86–100`): pinta una tabla con índice, `full_name`, estrellas,
-  tamaño y fecha de última actividad. La manera de alinear columnas son los
-  `f"{...:>3}"` / `f"{name:<45}"` de los format strings.
+- `fmt_size` (`:77–83`): the API gives size in **kilobytes**; the function converts
+  to B/KB/MB/GB iterating units, with a decimal for large sizes. Also used for
+  the size of each asset in `download_release`.
+- `print_results` (`:86–100`): prints a table with index, `full_name`, stars,
+  size and last activity date. The way to align columns are the
+  `f"{...:>3}"` / `f"{name:<45}"` format strings.
 
 ---
 
-## 6. División de flujos de salida
+## 6. Output flow separation
 
-El script cuida la **separación stdout/stderr**, clave para usarlo en tuberías:
+The script carefully separates **stdout/stderr**, key for using it in pipelines:
 
-- `stdout` = solo datos (tabla de `search`, JSON de `--json`, resumen de `show`).
-- `stderr` = progreso (`Descargando ...`, `Omitido ...`, la lista de assets de
-  `download_release`, `git clone` redirigido con `stdout=sys.stderr` en `:240`,
-  resumen `N/M repositorio(s)` en `:204`, resumen de releases en `:426`).
+- `stdout` = only data (search table, `--json` output, `show` summary).
+- `stderr` = progress (`Downloading ...`, `Skipped ...`, asset list from
+  `download_release`, `git clone` redirected with `stdout=sys.stderr` in `:240`,
+  `N/M repos` summary in `:204`, releases summary in `:426`).
 
-Por eso este pipeline funciona sin que el JSON se contamine:
+That's why this pipeline works without JSON contamination:
 
 ```bash
 ./ghrepos.py search "ia" -l rust --json | jq -r '.[].full_name'
@@ -229,12 +218,12 @@ Por eso este pipeline funciona sin que el JSON se contamine:
 
 ---
 
-## 7. Resolución de identificadores (`resolve_repo`)
+## 7. Identifier resolution (`resolve_repo`)
 
-`resolve_repo` (`:173–185`) normaliza cualquier entrada a la forma canónica
-`owner/repo`. Acepta seis formatos:
+`resolve_repo` (`:173–185`) normalizes any input to the canonical form `owner/repo`.
+Accepts six formats:
 
-| Entrada | Resultado |
+| Input | Result |
 |---|---|
 | `octocat/Hello-World` | `octocat/Hello-World` |
 | `https://github.com/octocat/Hello-World` | `octocat/Hello-World` |
@@ -243,233 +232,223 @@ Por eso este pipeline funciona sin que el JSON se contamine:
 | `git@github.com:octocat/Hello-World.git` | `octocat/Hello-World` |
 | `octocat/Hello-World/` | `octocat/Hello-World` |
 
-Mecánica: si empieza por URL/SSH se limpia (`urlparse` para sacar la ruta del
-host en `:180`, o `split(":", 1)[1]` para el formato scp de `git@` en `:178`) y
-se descarta `.git`. Después se toman **los dos primeros segmentos** (`parts[0]` /
-`parts[1]`, `:185`), ignorando el resto de la ruta (rama, subcarpetas...). Si no
-hay dos segmentos, error de uso (`:183–184`).
+Mechanism: if it starts with URL/SSH it cleans up (`urlparse` to get the path from the host in `:180`, or `split(":", 1)[1]` for the `git@` SCP format in `:178`) and discards `.git`. Then it takes the **first two segments** (`parts[0]` / `parts[1]`, `:185`), ignoring the rest of the path (branch, subdirectories...). If there aren't two segments, usage error (`:183–184`).
 
 ---
 
-## 8. Motor de descarga
+## 8. Download engine
 
-### Ruta de destino e idempotencia (`download_repo`, `:207–227`)
+### Destination and idempotency (`download_repo`, `:207–227`)
 
-Cada repo cae en `DEST/propietario/nombre` (`:209`), es decir, estructura
-enigmática tipo `./repos/octocat/Hello-World`; en `--mode release` se añade el tag
-como subcarpeta (`:211–213`), p. ej. `./repos/jqlang/jq/jq-1.7.1/`. Antes de
-descargar se comprueba si el directorio de destino **ya existe y no está vacío**
-(`:216`); en ese caso se salta con un aviso a `stderr`. Esto hace a
-`download_repo` **idempotente**: es seguro re-ejecutar un lote sin multiplicar
-descargas. Como en modo release el destino depende del tag, la comprobación se
-hace *después* de consultar la release, de modo que bajar dos tags distintos del
-mismo repo convive sin pisarse y consumiendo una llamada de API extra por repo
-ya descargado.
+Each repo falls into `DEST/owner/repo` (`:209`), i.e. enigmatic structure type
+`./repos/octocat/Hello-World`; in `--mode release` the tag is added as a subfolder
+(`:211–213`), e.g. `./repos/jqlang/jq/jq-1.7.1/`. Before downloading it checks if
+the destination directory **already exists and is not empty** (`:216`); in that case
+it skips with a warning to `stderr`. This makes `download_repo` **idempotent**: it
+is safe to re-run a batch without multiplying downloads. Since in release mode the
+destination depends on the tag, the check is done **after** consulting the release,
+so downloading two different tags of the same repo coexists without overwriting
+and consuming an extra API call per already-downloaded repo.
 
-Devuelve `bool` (descargado o omitido) para que `download_many` (`:201–204`) pueda
-resumir con `done/N repositorio(s)`.
+Returns `bool` (downloaded or skipped) so that `download_many` (`:201–204`)
+can summarize with `done/N repos`.
 
-`download_repo` despacha por modo (`:220–226`):
+`download_repo` dispatches by mode (`:220–226`):
 
-### Modo `clone` → `clone_repo` (`:230–242`)
+### `clone` mode → `clone_repo` (`:230–242`)
 
-Delega directamente en `git`:
+Directly delegates to `git`:
 
 ```python
 git clone [--depth N] [--branch RAMA] https://github.com/owner/repo.git DEST
 ```
 
-- `<git>` se detecta con `shutil.which` (`:231`); si falta, el propio error
-  sugiere usar `--mode tarball`.
-- `--depth args.depth`: `1` por defecto (*shallow clone*, un solo commit);
-  `0` es falsy, así que **omite** el flag y clona el historial completo (`:236`).
-- `subprocess.run` con `stdout=sys.stderr` (`:240`) para no ensuciar el stdout.
-- Un `returncode` distinto de 0 (rama inexistente, red, permisos...) aborta con
-  exit code 1 (`:241–242`).
+- `<git>` is detected with `shutil.which` (`:231`); if missing, the error itself
+  suggests using `--mode tarball`.
+- `--depth args.depth`: `1` by default (*shallow clone*, one commit); `0` is falsy,
+  so **omits** the flag and clones the full history (`:236`).
+- `subprocess.run` with `stdout=sys.stderr` (`:240`) to not dirty stdout.
+- A `returncode` different from 0 (non-existent branch, network, permissions...)
+  aborts with exit code 1 (`:241–242`).
 
-### Modos `tarball` / `zip` → `archive_repo` (`:245–266`)
+### `tarball` / `zip` modes → `archive_repo` (`:245–266`)
 
-Descarga el repositorio como archivo comprimido vía la API:
+Downloads the repo as a compressed file via the API:
 
-- El nombre del endpoint depende del modo: `zipball` para zip, `tarball` para tar
+- The endpoint name depends on the mode: `zipball` for zip, `tarball` for tar
   (`:246`).
-- La **rama** se resuelve con `resolve_branch` a menos que el usuario dé `--branch`
-  (`:247`); el ref se URL-encoda con `safe=""` porque puede contener `/`.
-- El endpoint de la API responde con un **redirect 302 a `codeload.github.com`**;
-  `urllib` sigue los redirects automáticamente y acabamos con los bytes del archivo
-  en memoria (`:252–253`).
-- `dest.mkdir(parents=True)` (`:260`) crea la jerarquía, y los bytes se guardan en
-  un **archivo temporal** `DEST/.../nombre.download` (`:261`) antes de extraer.
-- El `try/finally` (`:250–266`) garantiza que el temporal se borre **siempre**,
-  incluso si la extracción lanza una excepción; y si la descarga falla con 404,
-  se añade una pista orientativa sobre la rama (`:255–258`).
+- The **branch** is resolved with `resolve_branch` unless the user gives `--branch`
+  (`:247`); the ref is URL-encoded with `safe=""` because it can contain `/`.
+- The API endpoint responds with a **302 redirect to `codeload.github.com`**;
+  `urllib` automatically follows the redirects and we end up with the file bytes
+  in memory (`:252–253`).
+- `dest.mkdir(parents=True)` (`:260`) creates the hierarchy, and the bytes are saved
+  in a **temporary file** `DEST/.../nombre.download` (`:261`) before extracting.
+- The `try/finally` (`:250–266`) guarantees the temp file is always deleted,
+  even if extraction throws an exception; and if the download fails with 404,
+  an indicative hint about the branch (`:255–258`) is added.
 
-### Modo `release` → `fetch_release` + `download_release` + `fetch_asset`
+### `release` mode → `fetch_release` + `download_release` + `fetch_asset`
 
-Es el único modo que no baja el código fuente: baja los **archivos ya compilados**
-que los desarrolladores suben como *assets* de una release.
+The only mode that doesn't download source code: downloads **already compiled files**
+that developers upload as *assets* of a release.
 
-- **Elegir la release** (`fetch_release`, `:273–287`): sin `--tag` se pide
-  `GET /repos/{owner}/{repo}/releases?per_page=100` y se recorre la lista —que
-  viene ordenada por fecha— tomando el primero que no sea *draft* ni
-  *prerelease*; si el repo solo tiene prereleases, se acepta el primero que no
-  sea draft. Con `--tag` se usa el endpoint puntual
-  `GET /repos/{owner}/{repo}/releases/tags/{tag}` con `missing_ok=True`
-  (`:275–279`), de forma que un tag inexistente es un error claro y no un
-  traceback. Un repo sin releases aborta con mensaje propio (`:287`).
-- **Nombre de carpeta** (`safe_name`, `:290–292`): los tags pueden contener `/`
-  y otros caracteres incómodos; todo lo que no sea `\w`, `.` o `-` se sustituye
-  por `_` y se descartan los nombres vacíos o degenerados (`.`, `..`) para que
-  la ruta de destino no pueda salirse de `DEST`.
-- **Filtrar y bajar** (`download_release`, `:295–308`): `release["assets"]` es
-  solo la lista de binarios subidos (GitHub añade el zip/tar del fuente aparte,
-  no aparece aquí). Con `--asset` se filtra con `fnmatch` (glob `*`, `?`, `[...]`)
-  y si no queda ninguno se aborta con un mensaje que indica el patrón. Cada
-  asset se imprime en `stderr` con su tamaño (`fmt_size`) y se baja a
-  `DEST/propietario/nombre/TAG/`.
-- **Descarga de cada asset** (`fetch_asset`, `:311–330`): sin token se usa
-  `browser_download_url` (que no consume *rate limit* de la API); con
-  `GITHUB_TOKEN` se usa la URL de la API con
-  `Accept: application/octet-stream`, que permite bajar releases de repos
-  privados. El cuerpo se copia en **streaming** (`shutil.copyfileobj`, bloques
-  de 256 KiB) a un temporal `.download` que se renombra solo al terminar, con el
-  mismo patrón de limpieza (`try/finally`) que `archive_repo`.
-- **Redirecciones seguras** (`_StripAuthRedirect`, `:259–270`): tanto la API como
-  `github.com` responden con un 302 hacia el CDN de descargas
-  (`release-assets.githubusercontent.com`). `urllib` reenvía las cabeceras
-  originales en la redirección, y el CDN rechaza peticiones que llevan
-  `Authorization` junto a su URL firmada; el handler descarta esa cabecera
-  cuando el *host* de destino cambia, dejando el resto intacto.
+- **Choose the release** (`fetch_release`, `:273–287`): without `--tag` it requests
+  `GET /repos/{owner}/{repo}/releases?per_page=100` and traverses the list —ordered by date— taking the first that is not *draft* nor *prerelease*; if the repo only has prereleases, the first non-draft one is accepted. With `--tag` it uses the specific endpoint
+  `GET /repos/{owner}/{repo}/releases/tags/{tag}` with `missing_ok=True`
+  (`:275–279`), so a non-existent tag is a clear error and not a traceback. A repo
+  without releases aborts with its own message (`:287`).
+- **Folder name** (`safe_name`, `:290–292`): tags can contain `/` and other
+  inconvenient characters; everything that is not `\w`, `.` or `-` is substituted
+  by `_` and degenerate names (`.`, `..`) are discarded so the destination path
+  cannot leave `DEST`.
+- **Filter and download** (`download_release`, `:295–308`): `release["assets"]` is
+  only the list of uploaded binaries (GitHub adds the zip/tar of source separately,
+  it doesn't appear here). With `--asset` it filters with `fnmatch` (glob `*`, `?`,
+  `[...]`) and if none match it aborts with a message indicating the pattern. Each
+  asset is printed in `stderr` with its size (`fmt_size`) and downloaded to
+  `DEST/owner/repo/TAG/`.
+- **Download each asset** (`fetch_asset`, `:311–330`): without a token it uses
+  `browser_download_url` (doesn't consume *rate limit* of the API); with
+  `GITHUB_TOKEN` it uses the API URL with
+  `Accept: application/octet-stream`, allowing download of private repos releases.
+  The body is copied in **streaming** (`shutil.copyfileobj`, 256 KiB blocks) to a
+  temp `.download` that is only renamed on finish, with the same
+  `try/finally` pattern than `archive_repo`.
+- **Safe redirects** (`_StripAuthRedirect`, `:259–270`): both the API and
+  `github.com` respond with a 302 towards the download CDN
+  (`release-assets.githubusercontent.com`). `urllib` forwards the original headers
+  in the redirect, and the CDN rejects requests that carry
+  `Authorization` together with its signed URL; the handler discards that header
+  when the destination *host* changes, leaving the rest intact.
 
 ### `resolve_branch` (`:216–220`)
 
-La rama por defecto no se asume nunca: se consulta `GET /repos/{owner}/{repo}` y
-se lee `default_branch`. Solo hay un atajo: si existe la variable `GITHUB_REF` en
-el entorno (`:217–218`), se usa directamente para permitir que otros tooling
-(CI, scripts) fijen la ref sin una llamada extra a la API.
+The default branch is never assumed: it queries `GET /repos/{owner}/{repo}` and
+reads `default_branch`. There is only one shortcut: if the `GITHUB_REF` variable
+exists in the environment (`:217–218`), it is used directly to allow other tooling
+(CI, scripts) to fix the ref without an extra API call.
 
-### `download_many` (`:148–151`) y `cmd_download` (`:333–338`)
+### `download_many` (`:148–151`) and `cmd_download` (`:333–338`)
 
-- `search --download N` pasa los N primeros resultados de `items` a
+- `search --download N` passes the first N results of `items` to
   `download_many` (`:110`).
-- `download` con varios argumentos itera `resolve_repo` + `download_repo` por cada
-  uno (`:334–337`).
+- `download` with multiple arguments iterates `resolve_repo` + `download_repo`
+  for each one (`:334–337`).
 
 ---
 
-## 9. Extracción segura (`_extract`, `_strip_root`, `_safe_target`)
+## 9. Safe extraction (`_extract`, `_strip_root`, `_safe_target`)
 
-La extracción es el punto más delicado de seguridad, y aquí se ha hecho a mano
-(en lugar de `extractall`) por dos motivos: quitar la carpeta raíz y controlar
-rutas.
+Extraction is the most delicate security point, and it has been done by hand
+(instead of `extractall`) for two reasons: remove the root folder and control paths.
 
-### Quitar la raíz (`_strip_root`, `:230–232`)
+### Remove the root (`_strip_root`, `:230–232`)
 
-GitHub comprime cada repo dentro de una carpeta raíz de la forma
-`owner-hash-abc123/`. `_strip_root` divide cada ruta en `("raiz", "resto")` y
-devuelve solo el resto, de modo que los archivos acaban directamente dentro de
-`DEST/propietario/nombre` sin una carpeta intermedia.
+GitHub compresses each repo inside a root folder of the form
+`owner-hash-abc123/`. `_strip_root` divides each path into `("root", "rest")`
+and returns only the rest, so files end up directly inside
+`DEST/owner/repo` without an intermediate folder.
 
-### Protección contra path traversal (`_safe_target`, `:223–227`)
+### Path traversal protection (`_safe_target`, `:223–227`)
 
-Los archivos comprimidos pueden contener rutas como `../../etc/cron.d/x`. Si la
-extracción las escribiera literalmente, el contenido saldría del directorio
-destino (**ataque zip-slip**). La defensa es de dos capas:
+Compressed files can contain paths like `../../etc/cron.d/x`. If extraction wrote
+them literally, the content would leave the destination directory (**zip-slip attack**).
+The defense is two-layered:
 
-1. `resolved = (dest / relative).resolve()` — resuelve los `..` que hubiera.
-2. Se verifica que `resolved.is_relative_to(dest.resolve())` (`:225–226`); si el
-   destino final no queda bajo la raíz, se aborta con `Ruta insegura`.
+1. `resolved = (dest / relative).resolve()` — resolves any `..` that may exist.
+2. It checks that `resolved.is_relative_to(dest.resolve())` (`:225–226`); if the
+   final destination is not under the root, it aborts with `Unsafe path`.
 
-Cada entrada del archivo pasa esta comprobación **antes** de escribirse.
-En el caso de tar, además se reescribe `member.name` con la ruta relativa sin raíz
-(`:254`), de forma que `tarfile` extraiga exactamente lo que ya validamos.
+Each file entry passes this check **before** being written.
+In the case of tar, `member.name` is also rewritten with the root-less relative path
+(`:254`), so that `tarfile` extracts exactly what was already validated.
 
-> En Python 3.14 la extracción de tar tiene un filtro `data` por defecto que
-> también rechaza rutas inseguras; aquí el control es explícito y funciona en
-> cualquier Python 3.9+, manteniendo además el deseado recorte de la carpeta raíz.
+> In Python 3.14 the default tar `data` filter also rejects unsafe paths; here the
+> control is explicit and works in any Python 3.9+, maintaining additionally the
+> desired root folder trimming.
 
-### Soportes de compresión
+### Compression supports
 
-- **zip** (`:236–247`): recorre `namelist()`, recrea directorios (entradas que
-  terminan en `/`) y escribe los bytes de cada archivo.
-- **tar** (`:249–256`): `tarfile.open(..., "r:*")` auto-detecta gzip/bz2/xz según
-  el archivo recibido de codeload.
-
----
-
-## 10. Inspección (`cmd_show`, `:341–361`)
-
-`show` consulta `GET /repos/{owner}/{repo}` y extrae 18 campos. Dos transformaciones:
-
-- `license` llega como objeto `{spdx_id: ...}`; se reduce a su `spdx_id` (`:352–353`).
-- `size` se humaniza con `fmt_size` (`:354–355`).
-
-De ahí pasa a la tabla de pares clave/valor o al JSON según `--json`. Es además
-muy útil para **depurar** una descarga que dio 404: muestra el `default_branch`
-real que luego se usará para descargar.
+- **zip** (`:236–247`): iterates `namelist()`, recreates directories (entries ending
+  in `/`) and writes the bytes of each file.
+- **tar** (`:249–256`): `tarfile.open(..., "r:*")` auto-detects gzip/bz2/xz according
+  to the file received from codeload.
 
 ---
 
-## 11. Límites de la API de GitHub
+## 10. Inspection (`cmd_show`, `:341–361`)
 
-El consumo de peticiones varía por operación y por autenticación:
+`show` queries `GET /repos/{owner}/{repo}` and extracts 18 fields. Two transformations:
 
-| Operación | Punto del código | Sin token | Con token |
+- `license` arrives as object `{spdx_id: ...}`; reduced to its `spdx_id` (`:352–353`).
+- `size` is humanized with `fmt_size` (`:354–355`).
+
+Then it goes to the key/value table or JSON according to `--json`. It is also very
+useful to **debug** a download that returned 404: it shows the real `default_branch`
+that will then be used for download.
+
+---
+
+## 11. GitHub API rate limits
+
+Request consumption varies by operation and by authentication:
+
+| Operation | Code point | Without token | With token |
 |---|---|---|---|
-| Búsqueda | `:69` | 10/min | 30/min |
-| Datos de repo (`.download`, `show`, `resolve_branch`) | `:219`, `:343` | 60/h | 5.000/h |
-| Releases (`fetch_release`) | `:276`, `:280` | 60/h | 5.000/h |
-| Descarga tarball/zipball | `:195` | no cuenta (apunta a codeload) | idem |
-| Descarga de assets de una release | `:314`, `:317` | no cuenta (apunta a `github.com`/CDN) | 1 llamada por asset (pasa por la API) |
+| Search | `:69` | 10/min | 30/min |
+| Repo data (`.download`, `show`, `resolve_branch`) | `:219`, `:343` | 60/h | 5,000/h |
+| Releases (`fetch_release`) | `:276`, `:280` | 60/h | 5,000/h |
+| tarball/zipball download | `:195` | doesn't count (points to codeload) | same |
+| Release asset download | `:314`, `:317` | doesn't count (points to `github.com`/CDN) | 1 call per asset (goes through the API) |
 
-Por eso lo más eficiente en términos de *rate limit* es `--mode tarball`/`zip`:
-solo consume una llamada (la de `resolve_branch`) y la transferencia pesada sale
-de `codeload.github.com`. `--mode clone` no consume sustancialmente la API, y
-`--mode release` sin token consume **una sola llamada** (la lista o el tag de
-releases), pagando el resto con el CDN de descargas; con token, cada asset baja
-por la API y se resta del presupuesto. Como la release se resuelve antes de
-comprobar la idempotencia, un lote ya descargado gasta esa llamada igual.
+That's why the most efficient in terms of *rate limit* is `--mode tarball`/`zip`:
+only one call (the `resolve_branch` one) and the heavy transfer comes from
+`codeload.github.com`. `--mode clone` doesn't consume substantially the API, and
+`--mode release` without token consumes **one single call** (the list or the tag of
+releases), paying the rest with the downloads CDN; with token, each asset goes
+through the API and subtracts from the budget. Since the release is resolved
+before checking idempotency, an already-downloaded batch costs that call too.
 
-Si se agota un límite, `api_get` (`:53–57`) lo comunica y sugiere exportar el
-token, que multiplica los límites por 3 en búsquedas y por ~83 en datos.
+If a limit is exceeded, `api_get` (`:53–57`) reports it and suggests exporting
+the token, which multiplies search limits by 3 and data limits by ~83.
 
 ---
 
-## 12. Manejo de errores (resumen)
+## 12. Error handling (summary)
 
-| Escenario | Dónde se detecta | Salida |
+| Scenario | Where detected | Output |
 |---|---|---|
-| `--limit` fuera de rango | `main` `:422` | se recorta a [1,100] |
-| `--tag`/`--asset` fuera de `--mode release` | `main` `:427–430` | aviso a `stderr` y se ignoran |
-| `--branch` dentro de `--mode release` | `main` `:423–426` | aviso a `stderr`: usa `--tag` |
-| Sin criterios de búsqueda | `build_query` `:129` | mensaje claro + exit 1 |
-| Nombre de repo inválido | `resolve_repo` `:143` | mensaje claro + exit 1 |
-| Rate limit 403 | `api_get` `:53` | pista del token + exit 1 |
-| Token malo 401 | `api_get` `:58` | aviso + exit 1 |
-| Sin red | `api_get` `:63` | motivo + exit 1 |
-| Rama inexistente (404) | `archive_repo` `:203` | pista de la rama + exit 1 |
-| Repo sin releases o tag sin release | `fetch_release` `:278`, `:287` | mensaje claro + exit 1 |
-| Release sin assets (o sin coincidencias con `--asset`) | `download_release` `:302` | mensaje con el patrón + exit 1 |
-| Fallo al bajar un asset (404/403) | `fetch_asset` `:325–328` | código y motivo + exit 1 |
-| Falla `git clone` | `clone_repo` `:188` | código de retorno + exit 1 |
-| Archivo malicioso | `_safe_target` `:226` | aborta la extracción + exit 1 |
+| `--limit` out of range | `main` `:422` | clipped to [1,100] |
+| `--tag`/`--asset` outside `--mode release` | `main` `:427–430` | warning to `stderr` and ignored |
+| `--branch` inside `--mode release` | `main` `:423–426` | warning to `stderr`: use `--tag` |
+| No search criteria | `build_query` `:129` | clear message + exit 1 |
+| Invalid repo name | `resolve_repo` `:143` | clear message + exit 1 |
+| Rate limit 403 | `api_get` `:53` | token hint + exit 1 |
+| Bad token 401 | `api_get` `:58` | warning + exit 1 |
+| No network | `api_get` `:63` | reason + exit 1 |
+| Non-existent branch (404) | `archive_repo` `:203` | branch hint + exit 1 |
+| Repo without releases or non-existent tag | `fetch_release` `:278`, `:287` | clear message + exit 1 |
+| Release without assets (or without `--asset` match) | `download_release` `:302` | message with the pattern + exit 1 |
+| Asset download failure (404/403) | `fetch_asset` `:325–328` | code and reason + exit 1 |
+| `git clone` failure | `clone_repo` `:188` | return code + exit 1 |
+| Malicious file | `_safe_target` `:226` | aborts extraction + exit 1 |
 
-En todos los casos el programa termina con _exit code_ `1` (no 0), lo que permite
-a los scripts detectar fallos.
+In all cases the program ends with _exit code_ `1` (not 0), allowing scripts to detect failures.
 
 ---
 
-## 13. Posibles extensiones
+## 13. Possible extensions
 
-- **Paginación real** en `search` para volúmenes >100 (bucle sobre `page=2..N`).
-- **Descarga por lotes desde una lista** leída de un fichero o de stdin.
-- **Reintentos con backoff** (la Search API a veces responde `503` eventual) y
-  respeto de la cabecera `Retry-After`.
-- **Paralelización** con `concurrent.futures` para varios repos a la vez,
-  controlando el *rate limit*.
-- **Salida en maneras de tabla** (SSV/CSV) además de texto/JSON.
-- **Descarga de todas las releases** de un repo (hoy solo la última o la del
-  `--tag`) y de los *assets* de las descargas anexas de la API.
-- **Crear repositorio en GitHub** y **subir release** tras la descarga masiva.
-- **Copiar repositorio a GitLab** y gestionar releases en ambas plataformas.
-- Identificar repos **privados** y pedir el token explícitamente antes de llamar.
+- **Real pagination** in `search` for volumes >100 (loop over `page=2..N`).
+- **Batch download from a list** read from a file or stdin.
+- **Retries with backoff** (the Search API sometimes responds `503` temporary) and
+  respecting the `Retry-After` header.
+- **Parallelization** with `concurrent.futures` for several repos at once, controlling
+  the *rate limit*.
+- **Output in other table formats** (SSV/CSV) besides text/JSON.
+- **Download all releases** of a repo (today only the last or the `--tag`) and the
+  *assets* of the API's ancillary downloads.
+- **Create a GitHub repository** and **upload release** after the mass download.
+- **Copy repository to GitLab** and manage releases on both platforms.
+- Identify **private** repos and ask for the token explicitly before calling.
