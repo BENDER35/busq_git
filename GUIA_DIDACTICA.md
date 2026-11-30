@@ -64,3 +64,9 @@ chmod +x ghrepos.py
 - **dry-run**: simulación que no modifica nada.
 
 Para más contexto: Command-line script to search, inspect and download GitHub repositories from the terminal. Written in Python 3 with the standard library: no pip install, requests, or any other requirements beyond Python 3.9+ (and git only if using --mode clone)..
+
+## Apéndice: Windows
+
+1. Instala WSL2 con `wsl --install` y trabaja desde la distro Ubuntu.
+2. Para sincronizar espejos desde PowerShell, define `GITLAB_TOKEN` o `GH_TOKEN` y ejecuta el `.ps1` correspondiente en `scripts/`.
+3. Comprueba el resultado con `git status` y con `git ls-remote` en ambas plataformas.

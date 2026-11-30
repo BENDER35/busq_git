@@ -282,3 +282,17 @@ To use these functions:
 The detailed explanation of the internal working (full flow, HTTP layer,
 query construction, download, extraction and security) is in
 **[DOC_TECNICA.md](DOC_TECNICA.md)**.
+
+## Uso en Windows
+
+- **WSL2 (recomendado):** `wsl --install`, después abre Ubuntu y ejecuta los scripts `.sh` como en Linux.
+- **PowerShell nativo:** los scripts de espejo tienen versión `.ps1` en `scripts/`:
+
+```powershell
+$env:GITLAB_TOKEN = "tu-token-de-gitlab"
+.\scripts\mirror-to-gitlab.ps1
+$env:GH_TOKEN = "tu-token-de-github"
+.\scripts\mirror-to-github.ps1
+```
+
+- Si el script principal solo existe en Bash, ejecútalo desde WSL o Git Bash.
