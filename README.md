@@ -1,4 +1,9 @@
-# ghrepos.py
+# Mirror Status
+- GitHub: https://github.com/BENDER35/sc_busq_git
+- GitLab: https://gitlab.com/BENDER_5000/sc_busq_git
+
+This project is mirrored between GitHub and GitLab for backup and accessibility.
+
 
 Command-line script to **search, inspect and download GitHub repositories** from the terminal. Written in Python 3 with the standard library: no `pip install`, `requests`, or any other requirements beyond Python 3.9+ (and `git` only if using `--mode clone`).
 
