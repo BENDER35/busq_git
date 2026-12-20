@@ -349,3 +349,19 @@ Los repositorios de destino ya vienen configurados en `mirror.json`; también pu
 - Verificar sin escribir: `bash scripts/mirror.sh --to gitlab --verify` y `bash scripts/mirror.sh --to github --verify`.
 - Detalle completo y comandos de compilación: [`PLATAFORMAS.md`](PLATAFORMAS.md).
 <!-- PLATAFORMAS:FIN -->
+
+---
+
+## Versión para Linux de bajos recursos / equipos antiguos (release aparte)
+
+Se publica una release separada con artefactos pensados para equipos con pocos recursos o hardware antiguo (x86_64 compatible):
+
+- `busq-git-lowres-linux-x86_64.zip` / `.tar.gz`: incluye `ghrepos` (binario Linux x86_64 autocontenido, no requiere Python instalado) y `ghrepos.py` (script).
+- `busq-git-lowres_2026.12.20_amd64.deb`: paquete Debian/Ubuntu que instala `ghrepos` y `ghrepos.py` en `/usr/local/bin/`.
+
+Notas para equipos antiguos/bajos recursos:
+- Preferir el binario `ghrepos` (un solo archivo, sin dependencias de Python).
+- Usar `--mode tarball` (por defecto) en lugar de `clone` para evitar descargar historial git completo.
+- Limitar resultados con `--limit` y descargar bajo demanda.
+- No requiere GUI ni librerías externas; funciona en terminal mínima.
+
